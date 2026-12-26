@@ -41,6 +41,22 @@ object ScsiMmc {
         val capacityBytes: Long get() = blockCount * blockLength
     }
 
+    data class DiscProfile(val code: Int, val name: String) {
+        val isDvd: Boolean get() = code in 0x0010..0x001A
+        val isBluRay: Boolean get() = code in 0x0040..0x0043
+    }
+
+    private val profileNames = mapOf(
+        0x0008 to "CD-ROM", 0x0009 to "CD-R", 0x000A to "CD-RW",
+        0x0010 to "DVD-ROM", 0x0011 to "DVD-R Sequential",
+        0x0012 to "DVD-RAM", 0x0013 to "DVD-RW Restricted Overwrite",
+        0x0014 to "DVD-RW Sequential", 0x0015 to "DVD-R DL Sequential",
+        0x0016 to "DVD-R DL Layer Jump", 0x001A to "DVD+RW",
+        0x001B to "DVD+R", 0x002A to "DVD+RW DL", 0x002B to "DVD+R DL",
+        0x0040 to "BD-ROM", 0x0041 to "BD-R Sequential",
+        0x0042 to "BD-R Random", 0x0043 to "BD-RE"
+    )
+
     fun testUnitReady(bot: BulkOnlyTransport, lun: Int = 0) {
         bot.execute(lun, byteArrayOf(0x00, 0, 0, 0, 0, 0))
     }
@@ -78,6 +94,49 @@ object ScsiMmc {
         val blockLength = be32(bytes, 4)
         if (blockLength == 0L) throw BulkOnlyTransport.TransportException("Tamanho de bloco inválido.")
         return Capacity(lastLba, blockLength)
+    }
+
+    /** GET CONFIGURATION: reports the current MMC media profile. */
+    fun getDiscProfile(bot: BulkOnlyTransport, lun: Int = 0): DiscProfile {
+        val cdb = byteArrayOf(
+            0x46, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00,
+            0x00, 0x08,
+            0x00
+        )
+        val bytes = bot.execute(lun, cdb, dataInLength = 8).data
+        if (bytes.size < 8) throw BulkOnlyTransport.TransportException("GET CONFIGURATION retornou dados insuficientes.")
+        val profile = ((bytes[6].toInt() and 0xFF) shl 8) or (bytes[7].toInt() and 0xFF)
+        return DiscProfile(profile, profileNames[profile] ?: "Perfil desconhecido (0x%04X)".format(profile))
+    }
+
+    /**
+     * READ(10) for data sectors. Limit is intentionally small to avoid
+     * large allocations and keep USB diagnostics responsive.
+     */
+    fun readDataBlocks(
+        bot: BulkOnlyTransport,
+        lba: Long,
+        blockCount: Int,
+        blockSize: Int = 2048,
+        lun: Int = 0
+    ): ByteArray {
+        require(lba in 0..0xFFFFFFFFL)
+        require(blockCount in 1..32)
+        require(blockSize == 2048 || blockSize == 2352 || blockSize == 2448)
+        require(lba + blockCount - 1 <= 0xFFFFFFFFL)
+        val cdb = byteArrayOf(
+            0x28, 0x00,
+            ((lba ushr 24) and 0xFF).toByte(),
+            ((lba ushr 16) and 0xFF).toByte(),
+            ((lba ushr 8) and 0xFF).toByte(),
+            (lba and 0xFF).toByte(),
+            0x00,
+            ((blockCount ushr 8) and 0xFF).toByte(),
+            (blockCount and 0xFF).toByte(),
+            0x00
+        )
+        return bot.execute(lun, cdb, dataInLength = blockCount * blockSize).data
     }
 
     /** READ TOC/PMA/ATIP format 0: standard track/session TOC. */
