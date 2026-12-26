@@ -173,7 +173,8 @@ class MainActivity : ComponentActivity() {
                         .first { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_OUT }
                     val connection = usbManager.openDevice(device)
                         ?: error("Android não conseguiu abrir o dispositivo USB.")
-                    BulkOnlyTransport(connection, candidate, input, output).use { bot ->
+                    try {
+                        BulkOnlyTransport(connection, candidate, input, output).use { bot ->
                         if (!bot.claim()) error("Não foi possível reivindicar a interface USB.")
                         val inquiry = ScsiMmc.inquiry(bot)
                         log.append("SCSI INQUIRY:\n")
@@ -205,8 +206,10 @@ class MainActivity : ComponentActivity() {
                         } else {
                             log.append("O dispositivo respondeu ao INQUIRY, mas não se identificou como unidade óptica.\n")
                         }
+                        }
+                    } finally {
+                        connection.close()
                     }
-                    connection.close()
                     connectionCloseHint(log)
                 }
             } catch (t: Throwable) {
