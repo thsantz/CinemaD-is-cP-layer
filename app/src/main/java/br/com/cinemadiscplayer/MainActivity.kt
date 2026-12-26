@@ -186,6 +186,11 @@ class MainActivity : ComponentActivity() {
                             val ready = runCatching { ScsiMmc.testUnitReady(bot) }
                             if (ready.isSuccess) {
                                 log.append("TEST UNIT READY: mídia/unidade pronta.\n")
+                                runCatching { ScsiMmc.getDiscProfile(bot) }
+                                    .onSuccess { profile ->
+                                        log.append("MMC PROFILE: ${profile.name} (0x%04X)\n".format(profile.code))
+                                    }
+                                    .onFailure { log.append("GET CONFIGURATION: ${it.message}\n") }
                                 runCatching { ScsiMmc.readToc(bot) }
                                     .onSuccess { log.append("READ TOC: ${it.size} bytes recebidos.\n") }
                                     .onFailure { log.append("READ TOC: ${it.message}\n") }
