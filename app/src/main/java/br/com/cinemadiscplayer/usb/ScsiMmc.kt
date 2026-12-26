@@ -123,7 +123,7 @@ object ScsiMmc {
     ): ByteArray {
         require(lba in 0..0xFFFFFFFFL)
         require(blockCount in 1..32)
-        require(blockSize == 2048 || blockSize == 2352 || blockSize == 2448)
+        require(blockSize == 2048) { "READ(10) usa o tamanho lógico de bloco; leitura raw de CD exige READ CD." }
         require(lba + blockCount - 1 <= 0xFFFFFFFFL)
         val cdb = byteArrayOf(
             0x28, 0x00,
