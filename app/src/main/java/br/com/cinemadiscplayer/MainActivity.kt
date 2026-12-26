@@ -15,6 +15,7 @@ import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import br.com.cinemadiscplayer.disc.DiscStructureProbe
 import br.com.cinemadiscplayer.usb.BulkOnlyTransport
 import br.com.cinemadiscplayer.usb.ScsiMmc
 import br.com.cinemadiscplayer.usb.UsbDriveInspector
@@ -195,6 +196,9 @@ class MainActivity : ComponentActivity() {
                                 runCatching { ScsiMmc.readToc(bot) }
                                     .onSuccess { log.append("READ TOC: ${it.size} bytes recebidos.\n") }
                                     .onFailure { log.append("READ TOC: ${it.message}\n") }
+                                runCatching { DiscStructureProbe.probe(bot) }
+                                    .onSuccess { structure -> log.append("\\nESTRUTURA DO DISCO:\\n${structure.summary}\\n") }
+                                    .onFailure { log.append("SONDAGEM UDF/ISO: ${it.message}\\n") }
                             } else {
                                 log.append("TEST UNIT READY: ${ready.exceptionOrNull()?.message}\n")
                                 runCatching { ScsiMmc.requestSense(bot) }
