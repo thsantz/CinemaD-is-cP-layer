@@ -5,16 +5,19 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.hardware.usb.UsbConstants
 import android.hardware.usb.UsbDevice
 import android.hardware.usb.UsbManager
 import android.os.Bundle
 import android.view.Gravity
-import android.view.View
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.core.content.ContextCompat
+import br.com.cinemadiscplayer.usb.BulkOnlyTransport
+import br.com.cinemadiscplayer.usb.ScsiMmc
+import br.com.cinemadiscplayer.usb.UsbDriveInspector
 
 class MainActivity : ComponentActivity() {
     private lateinit var usbManager: UsbManager
@@ -28,10 +31,11 @@ class MainActivity : ComponentActivity() {
                 permissionAction -> {
                     val device = intent.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE)
                     val granted = intent.getBooleanExtra(UsbManager.EXTRA_PERMISSION_GRANTED, false)
-                    statusText.text = if (granted && device != null) {
-                        "Permissão USB concedida: ${device.deviceName}"
+                    if (granted && device != null) {
+                        statusText.text = "Permissão concedida. Analisando dispositivo…"
+                        probeDevice(device)
                     } else {
-                        "Permissão USB não concedida."
+                        statusText.text = "Permissão USB não concedida."
                     }
                     refreshDevices()
                 }
@@ -91,8 +95,7 @@ class MainActivity : ComponentActivity() {
         root.addView(statusText)
         root.addView(scan)
         root.addView(deviceList)
-        val scroll = ScrollView(this).apply { addView(root) }
-        setContentView(scroll)
+        setContentView(ScrollView(this).apply { addView(root) })
     }
 
     private fun refreshDevices() {
@@ -101,52 +104,108 @@ class MainActivity : ComponentActivity() {
         statusText.text = if (devices.isEmpty()) {
             "Nenhum dispositivo USB conectado. Conecte um leitor óptico usando um adaptador OTG."
         } else {
-            "${devices.size} dispositivo(s) USB detectado(s). Isso ainda não confirma que seja um leitor óptico."
+            "${devices.size} dispositivo(s) USB detectado(s). Toque em um dispositivo para analisar."
         }
 
         devices.forEach { device ->
+            val report = UsbDriveInspector.inspect(device)
             val item = TextView(this).apply {
-                text = buildString {
-                    append(if (looksLikeOpticalDrive(device)) "LEITOR ÓPTICO?\n" else "DISPOSITIVO USB\n")
-                    append("Fabricante ID: 0x${device.vendorId.toString(16)}\n")
-                    append("Produto ID: 0x${device.productId.toString(16)}\n")
-                    append("Nome: ${device.deviceName}\n")
-                    append("Interfaces: ${device.interfaceCount}\n")
-                    append("Classe USB: ${device.deviceClass}")
-                    append("\n\nTOQUE PARA SOLICITAR PERMISSÃO")
-                }
+                text = report.formatted() + "\n\nTOQUE PARA SOLICITAR PERMISSÃO E TESTAR"
                 textSize = 13f
                 setTextColor(0xFFE6EDF7.toInt())
                 setBackgroundColor(0xFF202938.toInt())
                 setPadding(18, 18, 18, 18)
                 setOnClickListener { requestUsbPermission(device) }
             }
-            val params = LinearLayout.LayoutParams(
+            deviceList.addView(item, LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { bottomMargin = 14 }
-            deviceList.addView(item, params)
+            ).apply { bottomMargin = 14 })
         }
-    }
-
-    // Heurística provisória: a confirmação real exige inspeção das interfaces
-    // e comandos SCSI/MMC; classe USB mass-storage não prova que seja óptico.
-    private fun looksLikeOpticalDrive(device: UsbDevice): Boolean {
-        for (i in 0 until device.interfaceCount) {
-            val usbInterface = device.getInterface(i)
-            if (usbInterface.interfaceClass == 8) return true
-        }
-        return false
     }
 
     private fun requestUsbPermission(device: UsbDevice) {
         val intent = PendingIntent.getBroadcast(
             this,
-            0,
+            device.deviceId,
             Intent(permissionAction).setPackage(packageName),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
         )
         usbManager.requestPermission(device, intent)
+    }
+
+    /**
+     * Performs blocking USB I/O off the main thread. Only probes standard
+     * Mass Storage Bulk-Only interfaces; UAS and vendor-specific transports
+     * are reported but are not yet driven by this prototype.
+     */
+    private fun probeDevice(device: UsbDevice) {
+        Thread {
+            val log = StringBuilder()
+            try {
+                val report = UsbDriveInspector.inspect(device)
+                log.append(report.formatted()).append("\n\n")
+                val candidate = (0 until device.interfaceCount)
+                    .map { device.getInterface(it) }
+                    .firstOrNull { intf ->
+                        intf.interfaceClass == 8 && intf.interfaceProtocol == 0x50 &&
+                            (0 until intf.endpointCount).any {
+                                val ep = intf.getEndpoint(it)
+                                ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                                    ep.direction == UsbConstants.USB_DIR_IN
+                            } &&
+                            (0 until intf.endpointCount).any {
+                                val ep = intf.getEndpoint(it)
+                                ep.type == UsbConstants.USB_ENDPOINT_XFER_BULK &&
+                                    ep.direction == UsbConstants.USB_DIR_OUT
+                            }
+                    }
+
+                if (candidate == null) {
+                    log.append("Não foi encontrada interface USB Mass Storage BOT padrão.\n")
+                    log.append("Pode ser UAS, dispositivo proprietário ou leitor não exposto ao Android.")
+                } else {
+                    val input = (0 until candidate.endpointCount)
+                        .map { candidate.getEndpoint(it) }
+                        .first { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_IN }
+                    val output = (0 until candidate.endpointCount)
+                        .map { candidate.getEndpoint(it) }
+                        .first { it.type == UsbConstants.USB_ENDPOINT_XFER_BULK && it.direction == UsbConstants.USB_DIR_OUT }
+                    val connection = usbManager.openDevice(device)
+                        ?: error("Android não conseguiu abrir o dispositivo USB.")
+                    BulkOnlyTransport(connection, candidate, input, output).use { bot ->
+                        if (!bot.claim()) error("Não foi possível reivindicar a interface USB.")
+                        val inquiry = ScsiMmc.inquiry(bot)
+                        log.append("SCSI INQUIRY:\n")
+                        log.append("Fabricante: ${inquiry.vendor}\n")
+                        log.append("Produto: ${inquiry.product}\n")
+                        log.append("Revisão: ${inquiry.revision}\n")
+                        log.append("Peripheral Device Type: ${inquiry.peripheralType}\n")
+                        log.append("Dispositivo óptico (tipo 05h): ${inquiry.isOpticalDevice}\n")
+                        if (inquiry.isOpticalDevice) {
+                            runCatching { ScsiMmc.testUnitReady(bot) }
+                                .onSuccess { log.append("TEST UNIT READY: dispositivo pronto.\n") }
+                                .onFailure { log.append("TEST UNIT READY: ${it.message}\n") }
+                            runCatching { ScsiMmc.readToc(bot) }
+                                .onSuccess { log.append("READ TOC: ${it.size} bytes recebidos.\n") }
+                                .onFailure { log.append("READ TOC: ${it.message}\n") }
+                        } else {
+                            log.append("O dispositivo respondeu ao INQUIRY, mas não se identificou como unidade óptica.\n")
+                        }
+                    }
+                    connectionCloseHint(log)
+                }
+            } catch (t: Throwable) {
+                log.append("FALHA NA ANÁLISE: ${t.javaClass.simpleName}: ${t.message}")
+            }
+            runOnUiThread {
+                statusText.text = log.toString()
+            }
+        }.start()
+    }
+
+    private fun connectionCloseHint(log: StringBuilder) {
+        log.append("\n\nCamada BOT liberada. Teste inicial de comunicação concluído.")
     }
 
     override fun onDestroy() {
