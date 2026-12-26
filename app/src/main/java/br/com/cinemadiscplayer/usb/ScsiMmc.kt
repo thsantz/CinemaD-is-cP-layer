@@ -15,6 +15,27 @@ object ScsiMmc {
         val isOpticalDevice: Boolean get() = peripheralType == 5
     }
 
+    data class Sense(
+        val responseCode: Int,
+        val key: Int,
+        val asc: Int,
+        val ascq: Int
+    ) {
+        val description: String
+            get() = when (key) {
+                0x02 -> when (asc) {
+                    0x3A -> "Nenhuma mídia inserida."
+                    0x04 -> "Unidade ocupada ou em preparação."
+                    else -> "Unidade não pronta."
+                }
+                0x03 -> "Erro de leitura ou mídia."
+                0x05 -> "Comando ou parâmetro não suportado."
+                0x06 -> "A mídia ou unidade mudou."
+                0x07 -> "Proteção contra gravação."
+                else -> "Sense key 0x%02X ASC 0x%02X ASCQ 0x%02X".format(key, asc, ascq)
+            }
+    }
+
     data class Capacity(val lastLba: Long, val blockLength: Long) {
         val blockCount: Long get() = lastLba + 1
         val capacityBytes: Long get() = blockCount * blockLength
@@ -22,6 +43,18 @@ object ScsiMmc {
 
     fun testUnitReady(bot: BulkOnlyTransport, lun: Int = 0) {
         bot.execute(lun, byteArrayOf(0x00, 0, 0, 0, 0, 0))
+    }
+
+    fun requestSense(bot: BulkOnlyTransport, lun: Int = 0): Sense {
+        val cdb = byteArrayOf(0x03, 0, 0, 0, 18, 0)
+        val bytes = bot.execute(lun, cdb, dataInLength = 18).data
+        if (bytes.size < 14) throw BulkOnlyTransport.TransportException("REQUEST SENSE retornou dados insuficientes.")
+        return Sense(
+            responseCode = bytes[0].toInt() and 0x7F,
+            key = bytes[2].toInt() and 0x0F,
+            asc = bytes[12].toInt() and 0xFF,
+            ascq = bytes[13].toInt() and 0xFF
+        )
     }
 
     fun inquiry(bot: BulkOnlyTransport, lun: Int = 0): Inquiry {
@@ -52,9 +85,10 @@ object ScsiMmc {
         require(allocationLength in 4..804)
         val cdb = byteArrayOf(
             0x43, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0x00,
             ((allocationLength ushr 8) and 0xFF).toByte(),
             (allocationLength and 0xFF).toByte(),
-            0x00, 0x00
+            0x00
         )
         return bot.execute(lun, cdb, dataInLength = allocationLength).data
     }
