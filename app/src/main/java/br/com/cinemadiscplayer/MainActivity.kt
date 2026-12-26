@@ -183,16 +183,25 @@ class MainActivity : ComponentActivity() {
                         log.append("Peripheral Device Type: ${inquiry.peripheralType}\n")
                         log.append("Dispositivo óptico (tipo 05h): ${inquiry.isOpticalDevice}\n")
                         if (inquiry.isOpticalDevice) {
-                            runCatching { ScsiMmc.testUnitReady(bot) }
-                                .onSuccess { log.append("TEST UNIT READY: dispositivo pronto.\n") }
-                                .onFailure { log.append("TEST UNIT READY: ${it.message}\n") }
-                            runCatching { ScsiMmc.readToc(bot) }
-                                .onSuccess { log.append("READ TOC: ${it.size} bytes recebidos.\n") }
-                                .onFailure { log.append("READ TOC: ${it.message}\n") }
+                            val ready = runCatching { ScsiMmc.testUnitReady(bot) }
+                            if (ready.isSuccess) {
+                                log.append("TEST UNIT READY: mídia/unidade pronta.\n")
+                                runCatching { ScsiMmc.readToc(bot) }
+                                    .onSuccess { log.append("READ TOC: ${it.size} bytes recebidos.\n") }
+                                    .onFailure { log.append("READ TOC: ${it.message}\n") }
+                            } else {
+                                log.append("TEST UNIT READY: ${ready.exceptionOrNull()?.message}\n")
+                                runCatching { ScsiMmc.requestSense(bot) }
+                                    .onSuccess { sense ->
+                                        log.append("REQUEST SENSE: ${sense.description} (key=0x%02X ASC=0x%02X ASCQ=0x%02X)\n".format(sense.key, sense.asc, sense.ascq))
+                                    }
+                                    .onFailure { log.append("REQUEST SENSE: ${it.message}\n") }
+                            }
                         } else {
                             log.append("O dispositivo respondeu ao INQUIRY, mas não se identificou como unidade óptica.\n")
                         }
                     }
+                    connection.close()
                     connectionCloseHint(log)
                 }
             } catch (t: Throwable) {
